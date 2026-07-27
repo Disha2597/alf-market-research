@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>ALF Market Research Agent</title>
+<style>
+  :root { --accent:#2f6f4f; --bg:#f7f7f5; --border:#ddd; }
+  body { font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin:0; background:var(--bg); color:#222; }
+  header { background:var(--accent); color:white; padding:20px 28px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; opacity:.85; font-size:13px; }
+  main { max-width:1100px; margin:24px auto; padding:0 20px; }
+  .search-bar { display:flex; gap:10px; margin-bottom:20px; }
+  input[type=text] { padding:10px 12px; font-size:15px; border:1px solid var(--border); border-radius:6px; flex:1; max-width:220px; }
+  button { padding:10px 16px; font-size:14px; border:none; border-radius:6px; background:var(--accent); color:white; cursor:pointer; }
+  button.secondary { background:white; color:var(--accent); border:1px solid var(--accent); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  table { width:100%; border-collapse:collapse; background:white; border-radius:8px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--border); font-size:13px; }
+  th { background:#eef3ef; font-weight:600; }
+  tr:hover { background:#fafafa; }
+  .badge { display:inline-block; background:#e5eee8; color:var(--accent); border-radius:10px; padding:2px 8px; font-size:11px; margin-right:4px; }
+  .review-panel { background:white; border:1px solid var(--border); border-radius:8px; padding:16px; margin-top:16px; }
+  .review-panel h3 { margin-top:0; font-size:14px; color:#555; }
+  .action-row { display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; }
+  .weight-inputs { display:flex; gap:14px; align-items:center; margin:10px 0; }
+  .weight-inputs label { font-size:12px; color:#555; display:flex; flex-direction:column; gap:4px; }
+  .weight-inputs input { width:70px; padding:6px; border:1px solid var(--border); border-radius:4px; }
+  .status { font-size:13px; color:#777; margin:10px 0; }
+  .mock-tag { color:#b45309; font-size:11px; }
+  .cms-tag { color:#1d4ed8; font-size:11px; }
+  select { padding:8px; border:1px solid var(--border); border-radius:6px; }
+  .checkbox-cell { text-align:center; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ALF Market Research Agent</h1>
+  <p>LangGraph pipeline · human-in-the-loop review · meta-learning weight tuning</p>
+</header>
+
+<main>
+  <div class="search-bar">
+    <input id="zip" type="text" placeholder="ZIP code (e.g. 02139)" value="02139">
+    <button onclick="runSearch()">Search</button>
+    <button class="secondary" onclick="runEvolve()">Run meta-learning</button>
+  </div>
+
+  <div id="status" class="status"></div>
+  <div id="results"></div>
+</main>
+
+<script>
+const API = "http://localhost:8000";
+let sessionId = null;
+
+function setStatus(msg) {
+  document.getElementById("status").textContent = msg;
+}
+
+async function runSearch() {
+  const zip = document.getElementById("zip").value.trim();
+  if (!zip) return;
+  setStatus("Fetching + enriching facilities...");
+  document.getElementById("results").innerHTML = "";
+  try {
+    const resp = await fetch(`${API}/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ zip_code: zip })
+    });
+    const data = await resp.json();
+    sessionId = data.session_id;
+    renderTable(data.table);
+    setStatus(`Session ${sessionId} — awaiting your review.`);
+  } catch (e) {
+    setStatus("Error contacting backend. Is `uvicorn app.main:api --reload` running?");
+  }
+}
+
+function renderTable(rows) {
+  if (!rows || rows.length === 0) {
+    document.getElementById("results").innerHTML = "<p>No facilities found.</p>";
+    return;
+  }
+  let html = `<table>
+    <thead><tr>
+      <th class="checkbox-cell">Exclude</th>
+      <th>Rank</th><th>Name</th><th>Distance (mi)</th><th>Beds</th>
+      <th>Avg Monthly Fee</th><th>Management</th><th>ACOs</th><th>Services</th>
+    </tr></thead><tbody>`;
+  for (const r of rows) {
+    html += `<tr>
+      <td class="checkbox-cell"><input type="checkbox" class="exclude-box" value="${r.facility_id}"></td>
+      <td>${r.rank}</td>
+      <td>${r.name}</td>
+      <td>${r.distance_miles}</td>
+      <td>${r.beds}</td>
+      <td>${r.avg_monthly_fee ? "$" + r.avg_monthly_fee.toLocaleString() : "—"}</td>
+      <td>${r.management || "—"}</td>
+      <td>${(r.acos||[]).join(", ") || "—"}</td>
+      <td>${(r.services||[]).map(s => `<span class="badge">${s}</span>`).join("")}</td>
+    </tr>`;
+  }
+  html += "</tbody></table>";
+
+  html += `
+  <div class="review-panel">
+    <h3>Human review</h3>
+    <div class="weight-inputs">
+      <label>Distance weight <input id="w-distance" type="number" step="0.1" value="0.5"></label>
+      <label>Beds weight <input id="w-beds" type="number" step="0.1" value="0.2"></label>
+      <label>Fees weight <input id="w-fees" type="number" step="0.1" value="0.3"></label>
+      <button class="secondary" onclick="submitFeedback('reweight')">Apply weights</button>
+    </div>
+    <div class="action-row">
+      <button class="secondary" onclick="submitFeedback('exclude')">Exclude checked</button>
+      <button class="secondary" onclick="submitFeedback('refetch')">Re-fetch facilities</button>
+      <button onclick="submitFeedback('approve')">Approve &amp; finalize</button>
+    </div>
+  </div>`;
+  document.getElementById("results").innerHTML = html;
+}
+
+async function submitFeedback(action) {
+  if (!sessionId) return;
+  const payload = { session_id: sessionId, action };
+  if (action === "reweight") {
+    payload.weights = {
+      distance: parseFloat(document.getElementById("w-distance").value),
+      beds: parseFloat(document.getElementById("w-beds").value),
+      avg_fees: parseFloat(document.getElementById("w-fees").value),
+    };
+  }
+  if (action === "exclude") {
+    payload.facility_ids = Array.from(document.querySelectorAll(".exclude-box:checked")).map(cb => cb.value);
+  }
+  setStatus(`Applying "${action}"...`);
+  const resp = await fetch(`${API}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const data = await resp.json();
+  if (data.table) {
+    renderTable(data.table);
+    setStatus(`Session ${sessionId} — awaiting your review.`);
+  } else {
+    setStatus(`Finalized. Status: ${data.status}`);
+  }
+}
+
+async function runEvolve() {
+  setStatus("Running meta-learning DAG over feedback log...");
+  const resp = await fetch(`${API}/meta/evolve`, { method: "POST" });
+  const data = await resp.json();
+  const msg = data.committed_version
+    ? `Committed new pipeline_config v${data.committed_version}.`
+    : `No change committed (rationale: ${data.proposed_config?.rationale || "n/a"}).`;
+  setStatus(msg);
+  document.getElementById("results").innerHTML =
+    `<pre style="background:white;padding:14px;border-radius:8px;border:1px solid #ddd;overflow:auto;">${JSON.stringify(data, null, 2)}</pre>`;
+}
+</script>
+
+</body>
+</html>
