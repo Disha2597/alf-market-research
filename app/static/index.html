@@ -143,12 +143,33 @@ async function submitFeedback(action) {
     body: JSON.stringify(payload)
   });
   const data = await resp.json();
-  if (data.table) {
+  if (data.message) {
     renderTable(data.table);
     setStatus(`Session ${sessionId} — awaiting your review.`);
   } else {
-    setStatus(`Finalized. Status: ${data.status}`);
+    document.getElementById("results").innerHTML =
+      `<div class="review-panel"><h3>Finalized ✅</h3><p>Status: ${data.status}</p></div>` +
+      buildFinalTableHtml(data.table);
+    setStatus(`Session ${sessionId} — finalized.`);
   }
+}
+
+function buildFinalTableHtml(rows) {
+  if (!rows || rows.length === 0) return "";
+  let html = `<table><thead><tr>
+      <th>Rank</th><th>Name</th><th>Distance (mi)</th><th>Beds</th>
+      <th>Avg Monthly Fee</th><th>Management</th><th>ACOs</th><th>Services</th>
+    </tr></thead><tbody>`;
+  for (const r of rows) {
+    html += `<tr>
+      <td>${r.rank}</td><td>${r.name}</td><td>${r.distance_miles}</td><td>${r.beds}</td>
+      <td>${r.avg_monthly_fee ? "$" + r.avg_monthly_fee.toLocaleString() : "—"}</td>
+      <td>${r.management || "—"}</td><td>${(r.acos||[]).join(", ") || "—"}</td>
+      <td>${(r.services||[]).map(s => `<span class="badge">${s}</span>`).join("")}</td>
+    </tr>`;
+  }
+  html += "</tbody></table>";
+  return html;
 }
 
 async function runEvolve() {
